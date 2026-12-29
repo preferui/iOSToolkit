@@ -1,0 +1,16 @@
+name: login probe
+on:
+  push:
+    branches: [tmp/login-probe]
+jobs:
+  probe:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: chạy thử
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)"
+          cd probe
+          swift run probe > out.txt 2>&1 || true
+          grep RESULT out.txt | while IFS= read -r l; do echo "::notice::${l:0:400}"; done
+          grep -q RESULT out.txt || tail -40 out.txt | while IFS= read -r l; do echo "::error::${l:0:400}"; done
