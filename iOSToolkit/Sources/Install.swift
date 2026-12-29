@@ -14,12 +14,16 @@ final class LocalInstaller: @unchecked Sendable {
     var onSent: (() -> Void)?
 
     private var manifest = ""
+    private var manifestRequested = false
+    private var session = 0
 
     func install(ipa: URL, bundleID: String, name: String, version: String, completion: @escaping (String?) -> Void) {
         stop()
+        session += 1
+        let current = session
         ipaPath = ipa.path
         LocalTLS.identity { [weak self] ident, err in
-            guard let self else { return }
+            guard let self, current == self.session else { return }
             if let err { Diag.log("TLS cục bộ: \(err) → dùng HTTP + api.palera.in") }
             self.startServer(ident: ident, bundleID: bundleID, name: name, version: version, completion: completion)
         }
@@ -39,7 +43,7 @@ final class LocalInstaller: @unchecked Sendable {
             DispatchQueue.main.async { completion("Không mở được máy chủ cục bộ.") }
             return
         }
-        queue.sync { listener = l }
+        queue.sync { listener = l; manifestRequested = false }
         l.newConnectionHandler = { [weak self] c in self?.handle(c) }
         var fired = false
         l.stateUpdateHandler = { [weak self] st in
@@ -82,8 +86,21 @@ final class LocalInstaller: @unchecked Sendable {
         DispatchQueue.main.async {
             self.bg = UIApplication.shared.beginBackgroundTask { [weak self] in self?.stop() }
             self.startKeepAlive()
+            let current = self.session
             UIApplication.shared.open(url, options: [:]) { ok in completion(ok ? nil : "iOS từ chối mở liên kết cài đặt.") }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1200) { [weak self] in self?.stop() }
+            // iOS phải đọc manifest rồi mới hiện hộp thoại "Cài đặt". Sau 6 giây chưa đọc (DNS/chứng chỉ
+            // cục bộ không dùng được) thì chuyển sang manifest của api.palera.in.
+            if secure {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                    guard let self, current == self.session, !self.queue.sync(execute: { self.manifestRequested }) else { return }
+                    Diag.log("cài đặt: iOS không đọc được manifest cục bộ → chuyển sang api.palera.in")
+                    self.stop()
+                    self.startServer(ident: nil, bundleID: bundleID, name: name, version: version, completion: completion)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1200) { [weak self] in
+                if current == self?.session { self?.stop() }
+            }
         }
     }
 
@@ -120,6 +137,7 @@ final class LocalInstaller: @unchecked Sendable {
             guard let self, let data, let req = String(data: data, encoding: .utf8) else { c.cancel(); return }
             let first = req.components(separatedBy: "\r\n").first ?? ""
             if first.contains("/manifest.plist") {
+                self.manifestRequested = true
                 self.send(c, status: "200 OK", headers: "Content-Type: text/xml\r\n", body: Data(self.manifest.utf8)); return
             }
             guard first.contains("/app.ipa"), let size = (try? FileManager.default.attributesOfItem(atPath: self.ipaPath)[.size]) as? UInt64 else {
