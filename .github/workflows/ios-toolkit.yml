@@ -92,6 +92,26 @@ jobs:
           cp -R "$APP" ipa/Payload/
           cd ipa && zip -qry ../out/iOSToolkit.ipa Payload
           ls -la ../out
+      - name: Thử chứng chỉ cục bộ
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/ct/Sources/ct
+          cat > /tmp/ct/Package.swift <<'P'
+          // swift-tools-version: 6.0
+          import PackageDescription
+          let package = Package(name: "ct", platforms: [.macOS(.v13)], dependencies: [
+            .package(url: "https://github.com/apple/swift-certificates.git", exact: "1.18.0"),
+            .package(url: "https://github.com/apple/swift-asn1.git", exact: "1.5.1"),
+            .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.2.0")],
+            targets: [.executableTarget(name: "ct", dependencies: [.product(name: "X509", package: "swift-certificates"), .product(name: "SwiftASN1", package: "swift-asn1"), .product(name: "Crypto", package: "swift-crypto")], swiftSettings: [.swiftLanguageMode(.v5)])])
+          P
+          { printf 'import Crypto\nimport Foundation\nimport SwiftASN1\nimport X509\nenum T {\n'
+            sed -n '/private struct Pack/,/private static func derBlocks/p' iOSToolkit/Sources/LocalTLS.swift | sed '$d' | sed 's/private static func pack/static func pack/; s/private struct Pack/struct Pack/'
+            printf '}\nlet p = try T.pack()\ntry p.ca.write(toFile: "/tmp/ca.pem", atomically: true, encoding: .utf8)\ntry p.cert.write(toFile: "/tmp/leaf.pem", atomically: true, encoding: .utf8)\n'
+          } > /tmp/ct/Sources/ct/main.swift
+          (cd /tmp/ct && swift run ct > /tmp/ct.log 2>&1) || grep error /tmp/ct.log | head -5 | while IFS= read -r l; do echo "::warning::$l"; done
+          out=$(security verify-cert -c /tmp/leaf.pem -r /tmp/ca.pem -p ssl -s 127.0.0.1 2>&1 | tr '\n' ' ')
+          echo "::notice::VERIFY ${out:0:500}"
       - name: Phát hành
         env:
           GH_TOKEN: ${{ github.token }}

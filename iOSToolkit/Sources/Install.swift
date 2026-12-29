@@ -22,6 +22,11 @@ final class LocalInstaller: @unchecked Sendable {
         session += 1
         let current = session
         ipaPath = ipa.path
+        guard LocalTLS.isTrusted else {
+            Diag.log("cài đặt: chứng chỉ cục bộ CHƯA được tin cậy")
+            completion("Chứng chỉ chưa được tin cậy. Mở “Chứng chỉ cài đặt”, cài hồ sơ rồi bật “iOS Toolkit Local CA” trong Cài đặt tin cậy chứng nhận.")
+            return
+        }
         do {
             let ident = try LocalTLS.identity()
             startServer(ident: ident, bundleID: bundleID, name: name, version: version, completion: completion)
@@ -150,6 +155,10 @@ final class LocalInstaller: @unchecked Sendable {
     // MARK: HTTP
 
     private func handle(_ c: NWConnection) {
+        c.stateUpdateHandler = { st in
+            if case let .failed(e) = st { Diag.log("cài đặt: kết nối tới máy chủ cục bộ lỗi: \(e)") }
+            if case let .waiting(e) = st { Diag.log("cài đặt: bắt tay TLS lỗi: \(e)") }
+        }
         c.start(queue: queue)
         c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
             guard let self, let data, let req = String(data: data, encoding: .utf8) else { c.cancel(); return }
