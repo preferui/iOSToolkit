@@ -6,10 +6,12 @@ import Security
 import SwiftASN1
 import X509
 
-/// Danh tính TLS cho máy chủ cục bộ 127.0.0.1, tự tạo ngay trên máy (backloop.dev đã ngừng hoạt động).
+/// Danh tính TLS cho máy chủ cục bộ (127.0.0.1), tự tạo ngay trên máy (backloop.dev đã ngừng hoạt động).
 /// Khoá của CA bị bỏ ngay sau khi ký chứng chỉ máy chủ, nên CA mà người dùng tin cậy không ký thêm được gì nữa.
 enum LocalTLS {
-    static let host = "127.0.0.1"
+    /// iOS từ chối liên kết cài đặt ghi thẳng 127.0.0.1 ("The manifest URL isn't external"),
+    /// nên dùng tên miền có bản ghi DNS trỏ về 127.0.0.1. Chỉ mượn tên, chứng chỉ vẫn do CA trên máy ký.
+    static let host = "ioskit.backloop.dev"
 
     private struct Pack: Codable {
         var ca: String
@@ -21,7 +23,7 @@ enum LocalTLS {
     private static var file: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("iOSToolkit", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("local-tls.json")
+        return dir.appendingPathComponent("local-tls-v2.json")
     }
 
     private static func pack() throws -> Pack {
@@ -32,7 +34,7 @@ enum LocalTLS {
         let leafKey = P256.Signing.PrivateKey()
         let suffix = String(UUID().uuidString.prefix(6))
         let caName = try DistinguishedName { CommonName("iOS Toolkit Local CA \(suffix)") }
-        let leafName = try DistinguishedName { CommonName("127.0.0.1") }
+        let leafName = try DistinguishedName { CommonName(host) }
         let ca = try Certificate(
             version: .v3, serialNumber: Certificate.SerialNumber(), publicKey: Certificate.PublicKey(caKey.publicKey),
             notValidBefore: now.addingTimeInterval(-86_400), notValidAfter: expires,
@@ -50,7 +52,7 @@ enum LocalTLS {
                 Critical(BasicConstraints.notCertificateAuthority)
                 Critical(KeyUsage(digitalSignature: true))
                 try ExtendedKeyUsage([.serverAuth])
-                SubjectAlternativeNames([.ipAddress(ASN1OctetString(contentBytes: [127, 0, 0, 1])), .dnsName("localhost")])
+                SubjectAlternativeNames([.ipAddress(ASN1OctetString(contentBytes: [127, 0, 0, 1])), .dnsName(host), .dnsName("localhost")])
             },
             issuerPrivateKey: Certificate.PrivateKey(caKey))
         let p = Pack(ca: try ca.serializeAsPEM().pemString, cert: try leaf.serializeAsPEM().pemString, key: leafKey.pemRepresentation, expires: expires)
@@ -141,7 +143,7 @@ enum LocalTLS {
         let root: [String: Any] = [
             "PayloadType": "Configuration", "PayloadVersion": 1, "PayloadIdentifier": id, "PayloadUUID": UUID().uuidString,
             "PayloadDisplayName": "iOS Toolkit - Chứng chỉ cài đặt",
-            "PayloadDescription": "Cho phép iOS tin máy chủ 127.0.0.1 của iOS Toolkit khi cài IPA.", "PayloadContent": [cert],
+            "PayloadDescription": "Cho phép iOS tin máy chủ cục bộ của iOS Toolkit khi cài IPA.", "PayloadContent": [cert],
         ]
         return try PropertyListSerialization.data(fromPropertyList: root, format: .xml, options: 0)
     }

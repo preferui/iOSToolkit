@@ -1,3 +1,4 @@
+import ApplePackage
 import SwiftUI
 import UIKit
 
@@ -30,7 +31,7 @@ enum DelistedSearch {
     /// nil = không hỏi được Apple.
     private static func lookup(_ ids: [Int64], country: String) async -> [Int64: (String, String)]? {
         let list = ids.map(String.init).joined(separator: ",")
-        guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(list)&country=\(country)&entity=software"),
+        guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(list)&country=\(country)&entity=software&limit=200"),
               let d = try? await data(url, timeout: 20),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let results = j["results"] as? [[String: Any]] else { return nil }
@@ -41,11 +42,15 @@ enum DelistedSearch {
         return out
     }
 
-    static func check(_ apps: [FoundApp]) async -> [FoundApp] {
+    /// extra: nước của Apple ID, để app chỉ bán ở đó không bị coi là đã gỡ.
+    static func check(_ apps: [FoundApp], extra: String? = nil) async -> [FoundApp] {
         var result = apps
+        for i in result.indices { result[i].checked = true; result[i].listedIn = [] }
+        var countries = stores
+        if let e = extra?.lowercased(), !countries.contains(e) { countries.append(e) }
         for start in stride(from: 0, to: apps.count, by: 100) {
             let range = start..<min(start + 100, apps.count)
-            for country in stores {
+            for country in countries {
                 let found = await lookup(range.map { apps[$0].id }, country: country)
                 for i in range {
                     guard let found else { result[i].checked = false; continue }
@@ -141,7 +146,7 @@ struct DelistedToolView: View {
                     .disabled(busy)
                 Button("Đồng bộ lịch sử đã tải") { Task { await sync() } }.disabled(busy)
                 TextField("Lọc theo tên hoặc ID", text: $filter).autocorrectionDisabled()
-                Toggle("Chỉ hiện app đã gỡ (VN, US)", isOn: $onlyRemoved)
+                Toggle("Chỉ hiện app đã gỡ", isOn: $onlyRemoved)
             }
         } footer: {
             Text("Gồm mọi app Apple ID này từng nhận, kể cả app đã bị gỡ. Lần đồng bộ đầu có thể mất vài phút.")
@@ -152,7 +157,7 @@ struct DelistedToolView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(a.name).font(.system(size: 16, weight: .semibold))
             Text("ID \(String(a.id))" + [a.developer, a.note].filter { !$0.isEmpty }.map { " · \($0)" }.joined()).font(.caption).foregroundColor(.secondary)
-            Text(!a.listedIn.isEmpty ? "Còn bán: \(a.listedIn.joined(separator: ", "))" : a.checked ? "Không thấy ở VN, US" : "Chưa kiểm tra được")
+            Text(!a.listedIn.isEmpty ? "Còn bán: \(a.listedIn.joined(separator: ", "))" : a.checked ? "Không còn trên App Store" : "Chưa kiểm tra được")
                 .font(.caption).foregroundColor(a.listedIn.isEmpty ? .orange : .green)
             Button(copied == a.id ? "Đã chép" : "Chép ID") { UIPasteboard.general.string = String(a.id); copied = a.id }
                 .buttonStyle(.bordered).controlSize(.small)
@@ -180,13 +185,18 @@ struct DelistedToolView: View {
         guard !cached.isEmpty, !busy else { return }
         Task {
             busy = true; message = "Đang kiểm tra app nào đã gỡ…"
-            owned = await DelistedSearch.check(cached)
+            owned = await DelistedSearch.check(cached, extra: country())
             busy = false; message = summary()
         }
     }
 
+    private func country() -> String? {
+        store.account(email).flatMap { Configuration.countryCode(for: $0.store) }
+    }
+
     private func summary() -> String {
-        "\(owned.count) app đã tải, \(owned.filter { $0.listedIn.isEmpty && $0.checked }.count) app không còn ở VN/US."
+        if owned.isEmpty { return "Apple không trả về app nào. Hãy gửi Nhật ký để kiểm tra." }
+        return "\(owned.count) app đã tải, \(owned.filter { $0.listedIn.isEmpty && $0.checked }.count) app không còn trên App Store."
     }
 
     private func sync() async {
@@ -197,7 +207,7 @@ struct DelistedToolView: View {
         do {
             let (apps, failed) = try await PurchaseHistory.fetch(account) { year, count in message = "Đang đọc năm \(year)… (\(count) lượt)" }
             message = "Đang kiểm tra app nào đã gỡ…"
-            owned = await DelistedSearch.check(found(apps))
+            owned = await DelistedSearch.check(found(apps), extra: country())
             message = summary() + (failed > 0 ? " Có \(failed) năm không đọc được." : "")
         } catch {
             Diag.log("lịch sử mua: \(error)")

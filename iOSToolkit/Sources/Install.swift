@@ -2,7 +2,7 @@ import AVFoundation
 import Network
 import UIKit
 
-/// Cài IPA trực tiếp lên máy: mở máy chủ HTTPS cục bộ 127.0.0.1 rồi gọi itms-services (giống Feather/Asspp).
+/// Cài IPA trực tiếp lên máy: mở máy chủ HTTPS cục bộ (127.0.0.1, gọi qua tên miền LocalTLS.host) rồi gọi itms-services (giống Feather/Asspp).
 /// IPA từ App Store còn nguyên chữ ký Apple nên không cần chứng chỉ.
 final class LocalInstaller: @unchecked Sendable {
     static let shared = LocalInstaller()
@@ -109,7 +109,10 @@ final class LocalInstaller: @unchecked Sendable {
             return
         }
         Diag.log("cài đặt: \(base) · chứng chỉ tin cậy: \(LocalTLS.isTrusted)")
-        DispatchQueue.main.async {
+        let started = session
+        selfTest(base) { [weak self] problem in
+            guard let self, started == self.session else { return }
+            if let problem { self.stop(); completion(problem); return }
             self.bg = UIApplication.shared.beginBackgroundTask { [weak self] in self?.stop() }
             self.startKeepAlive()
             let current = self.session
@@ -125,6 +128,21 @@ final class LocalInstaller: @unchecked Sendable {
                 if current == self?.session { self?.stop() }
             }
         }
+    }
+
+    /// Tự gọi thử máy chủ trước khi giao cho iOS. Trả lỗi (trên luồng chính) chỉ khi tên miền không phân giải được.
+    private func selfTest(_ base: String, done: @escaping (String?) -> Void) {
+        var req = URLRequest(url: URL(string: base + "/ping")!, timeoutInterval: 6)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: req) { _, response, error in
+            var problem: String?
+            if let e = error as? URLError, e.code == .cannotFindHost || e.code == .dnsLookupFailed || e.code == .notConnectedToInternet {
+                problem = "Không phân giải được \(LocalTLS.host). Kiểm tra mạng; nếu dùng DNS chặn quảng cáo, VPN hoặc router chặn địa chỉ nội bộ thì tắt đi (hoặc dùng DNS 1.1.1.1) rồi bấm Cài lại."
+            }
+            if let error { Diag.log("cài đặt: tự kiểm tra máy chủ lỗi: \(error.localizedDescription)") }
+            else { Diag.log("cài đặt: tự kiểm tra máy chủ HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)") }
+            DispatchQueue.main.async { done(problem) }
+        }.resume()
     }
 
     func stop() {
@@ -165,6 +183,9 @@ final class LocalInstaller: @unchecked Sendable {
             let first = req.components(separatedBy: "\r\n").first ?? ""
             if first.contains(".mobileconfig") {
                 self.send(c, status: "200 OK", headers: "Content-Type: application/x-apple-aspen-config\r\n", body: self.profile); return
+            }
+            if first.contains("/ping") {
+                self.send(c, status: "200 OK", headers: "Content-Type: text/plain\r\n", body: Data("ok".utf8)); return
             }
             if first.contains("/manifest.plist") {
                 self.manifestRequested = true

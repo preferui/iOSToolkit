@@ -76,6 +76,7 @@ enum PurchaseHistory {
     private static func year(_ account: Account, _ jar: Session, _ session: URLSession, _ y: Int) async throws -> [OwnedApp] {
         var apps: [OwnedApp] = []
         var seen = Set<String>()
+        var skipped = Set<String>()
         for n in 1...500 {
             let data = try await page(account, jar, session, year: y, page: n)
             guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -88,7 +89,9 @@ enum PurchaseHistory {
                 fresh += 1
                 for item in invoice["items"] as? [[String: Any]] ?? [] {
                     let kind = text(item["kind"]).lowercased()
-                    guard kind == "app" || kind.hasSuffix(" app"), let id = Int64(text(item["item-id"] ?? item["itemId"])) else { continue }
+                    guard kind == "app" || kind.hasSuffix(" app"), let id = Int64(text(item["item-id"] ?? item["itemId"])) else {
+                        skipped.insert(kind); continue
+                    }
                     let name = text(item["item-name"] ?? item["itemName"] ?? item["item-title"] ?? item["itemTitle"])
                     let date = text(item["purchase-date"] ?? item["purchaseDate"] ?? invoice["invoice-date"] ?? invoice["invoiceDate"])
                     apps.append(OwnedApp(id: id, name: name, date: String(date.prefix(10))))
@@ -97,6 +100,7 @@ enum PurchaseHistory {
             let complete = (attributes["is-complete"] ?? attributes["isComplete"]) as? Bool ?? true
             if complete || fresh == 0 { break }
         }
+        if !skipped.isEmpty { Diag.log("lịch sử mua \(y): bỏ qua loại \(skipped.sorted().joined(separator: ", "))") }
         return apps
     }
 
@@ -145,6 +149,7 @@ enum PurchaseHistory {
         }
         var seen = Set<Int64>()
         let unique = all.sorted { $0.date > $1.date }.filter { seen.insert($0.id).inserted }
+        Diag.log("lịch sử mua: \(unique.count) app, \(failed) năm lỗi")
         try? JSONEncoder().encode(unique).write(to: cacheFile(start.email), options: [.atomic, .completeFileProtection])
         return (unique, failed)
     }

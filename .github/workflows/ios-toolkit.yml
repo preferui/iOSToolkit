@@ -11,6 +11,12 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: TẠM kiểm tra DNS của tên miền cài đặt
+        run: |
+          r=$(dig +short ioskit.backloop.dev A); echo "A=$r"; echo "AAAA=$(dig +short ioskit.backloop.dev AAAA)"
+          echo "1.1.1.1=$(dig +short @1.1.1.1 ioskit.backloop.dev) 8.8.8.8=$(dig +short @8.8.8.8 ioskit.backloop.dev)"
+          [ "$r" = "127.0.0.1" ] || { echo "::error::DNS sai: $r"; exit 1; }
+          echo "::notice::DNS ioskit.backloop.dev = $r"
       - name: Chọn Xcode mới nhất (không beta)
         run: |
           set -euo pipefail
