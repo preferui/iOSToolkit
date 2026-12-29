@@ -2,7 +2,7 @@ import AVFoundation
 import Network
 import UIKit
 
-/// Cài IPA trực tiếp lên máy: mở máy chủ cục bộ 127.0.0.1 rồi gọi itms-services (giống Feather/Asspp).
+/// Cài IPA trực tiếp lên máy: mở máy chủ HTTPS cục bộ 127.0.0.1 rồi gọi itms-services (giống Feather/Asspp).
 /// IPA từ App Store còn nguyên chữ ký Apple nên không cần chứng chỉ.
 final class LocalInstaller: @unchecked Sendable {
     static let shared = LocalInstaller()
@@ -22,22 +22,49 @@ final class LocalInstaller: @unchecked Sendable {
         session += 1
         let current = session
         ipaPath = ipa.path
-        LocalTLS.identity { [weak self] ident, err in
-            guard let self, current == self.session else { return }
-            if let err { Diag.log("TLS cục bộ: \(err) → dùng HTTP + api.palera.in") }
-            self.startServer(ident: ident, bundleID: bundleID, name: name, version: version, completion: completion)
+        do {
+            let ident = try LocalTLS.identity()
+            startServer(ident: ident, bundleID: bundleID, name: name, version: version, completion: completion)
+        } catch {
+            Diag.log("TLS cục bộ: \(error)")
+            completion(error.localizedDescription)
         }
     }
 
-    private func startServer(ident: sec_identity_t?, bundleID: String, name: String, version: String, completion: @escaping (String?) -> Void) {
-        let params: NWParameters
-        if let ident {
-            let tls = NWProtocolTLS.Options()
-            sec_protocol_options_set_local_identity(tls.securityProtocolOptions, ident)
-            params = NWParameters(tls: tls)
-        } else {
-            params = NWParameters.tcp
+    private var profile = Data()
+
+    /// Mở Safari tải hồ sơ chứng chỉ từ chính máy này.
+    func installCertificate(completion: @escaping (String?) -> Void) {
+        stop()
+        session += 1
+        let current = session
+        do { profile = try LocalTLS.profile() } catch { completion(error.localizedDescription); return }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        guard let l = try? NWListener(using: params) else { completion("Không mở được máy chủ cục bộ."); return }
+        queue.sync { listener = l }
+        l.newConnectionHandler = { [weak self] c in self?.handle(c) }
+        var fired = false
+        l.stateUpdateHandler = { [weak self] st in
+            guard let self, !fired, case .ready = st, let port = l.port?.rawValue,
+                  let url = URL(string: "http://127.0.0.1:\(port)/iOSToolkit.mobileconfig") else { return }
+            fired = true
+            DispatchQueue.main.async {
+                self.bg = UIApplication.shared.beginBackgroundTask { [weak self] in self?.stop() }
+                self.startKeepAlive()
+                UIApplication.shared.open(url, options: [:]) { ok in completion(ok ? nil : "Không mở được Safari.") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in
+                    if current == self?.session { self?.stop() }
+                }
+            }
         }
+        l.start(queue: queue)
+    }
+
+    private func startServer(ident: sec_identity_t, bundleID: String, name: String, version: String, completion: @escaping (String?) -> Void) {
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, ident)
+        let params = NWParameters(tls: tls)
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
         guard let l = try? NWListener(using: params) else {
             DispatchQueue.main.async { completion("Không mở được máy chủ cục bộ.") }
@@ -52,7 +79,7 @@ final class LocalInstaller: @unchecked Sendable {
             case .ready:
                 fired = true
                 let port = l.port?.rawValue ?? 0
-                self.open(port: port, secure: ident != nil, bundleID: bundleID, name: name, version: version, completion: completion)
+                self.open(port: port, bundleID: bundleID, name: name, version: version, completion: completion)
             case let .failed(e):
                 fired = true
                 Diag.log("máy chủ cục bộ lỗi: \(e)")
@@ -63,40 +90,31 @@ final class LocalInstaller: @unchecked Sendable {
         l.start(queue: queue)
     }
 
-    private func open(port: UInt16, secure: Bool, bundleID: String, name: String, version: String, completion: @escaping (String?) -> Void) {
+    private func open(port: UInt16, bundleID: String, name: String, version: String, completion: @escaping (String?) -> Void) {
         func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s }
         func esc(_ s: String) -> String { s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;") }
-        let base = secure ? "https://\(LocalTLS.host):\(port)" : "http://127.0.0.1:\(port)"
+        let base = "https://\(LocalTLS.host):\(port)"
         let ipaURL = base + "/app.ipa"
         manifest = """
         <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>items</key><array><dict><key>assets</key><array><dict><key>kind</key><string>software-package</string><key>url</key><string>\(esc(ipaURL))</string></dict></array><key>metadata</key><dict><key>bundle-identifier</key><string>\(esc(bundleID))</string><key>bundle-version</key><string>\(esc(version))</string><key>kind</key><string>software</string><key>title</key><string>\(esc(name))</string></dict></dict></array></dict></plist>
         """
-        let manifestURL: String
-        if secure {
-            manifestURL = base + "/manifest.plist"
-        } else {
-            let b64 = Data(ipaURL.utf8).base64EncodedString()
-            manifestURL = "https://api.palera.in/genPlist?bundleid=\(enc(bundleID))&name=\(enc(name))&version=\(enc(version))&fetchurl=\(enc(b64))"
-        }
+        let manifestURL = base + "/manifest.plist"
         guard let url = URL(string: "itms-services://?action=download-manifest&url=" + enc(manifestURL)) else {
             DispatchQueue.main.async { completion("Không tạo được liên kết cài đặt.") }
             return
         }
-        Diag.log("cài đặt: \(secure ? "HTTPS" : "HTTP") \(base)")
+        Diag.log("cài đặt: \(base) · chứng chỉ tin cậy: \(LocalTLS.isTrusted)")
         DispatchQueue.main.async {
             self.bg = UIApplication.shared.beginBackgroundTask { [weak self] in self?.stop() }
             self.startKeepAlive()
             let current = self.session
             UIApplication.shared.open(url, options: [:]) { ok in completion(ok ? nil : "iOS từ chối mở liên kết cài đặt.") }
-            // iOS phải đọc manifest rồi mới hiện hộp thoại "Cài đặt". Sau 6 giây chưa đọc (DNS/chứng chỉ
-            // cục bộ không dùng được) thì chuyển sang manifest của api.palera.in.
-            if secure {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-                    guard let self, current == self.session, !self.queue.sync(execute: { self.manifestRequested }) else { return }
-                    Diag.log("cài đặt: iOS không đọc được manifest cục bộ → chuyển sang api.palera.in")
-                    self.stop()
-                    self.startServer(ident: nil, bundleID: bundleID, name: name, version: version, completion: completion)
-                }
+            // iOS phải đọc manifest rồi mới hiện hộp thoại "Cài đặt".
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                guard let self, current == self.session, !self.queue.sync(execute: { self.manifestRequested }) else { return }
+                Diag.log("cài đặt: iOS không đọc được manifest cục bộ")
+                self.stop()
+                completion("iOS chưa đọc được tệp cài đặt. Vào “Chứng chỉ cài đặt”, cài hồ sơ và bật tin cậy hoàn toàn rồi bấm Cài lại.")
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1200) { [weak self] in
                 if current == self?.session { self?.stop() }
@@ -136,6 +154,9 @@ final class LocalInstaller: @unchecked Sendable {
         c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
             guard let self, let data, let req = String(data: data, encoding: .utf8) else { c.cancel(); return }
             let first = req.components(separatedBy: "\r\n").first ?? ""
+            if first.contains(".mobileconfig") {
+                self.send(c, status: "200 OK", headers: "Content-Type: application/x-apple-aspen-config\r\n", body: self.profile); return
+            }
             if first.contains("/manifest.plist") {
                 self.manifestRequested = true
                 self.send(c, status: "200 OK", headers: "Content-Type: text/xml\r\n", body: Data(self.manifest.utf8)); return
@@ -187,5 +208,32 @@ final class LocalInstaller: @unchecked Sendable {
         let head = "HTTP/1.1 \(status)\r\n\(headers)Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var all = Data(head.utf8); all.append(body)
         c.send(content: all, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in c.cancel() })
+    }
+}
+
+import SwiftUI
+
+struct CertificateSetupView: View {
+    @State private var trusted = false
+    @State private var error: String?
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        List {
+            Section {
+                Label(trusted ? "Đã tin cậy, cài được IPA" : "Chưa tin cậy", systemImage: trusted ? "checkmark.seal.fill" : "xmark.seal")
+                    .foregroundColor(trusted ? .green : .orange)
+                Button {
+                    error = nil
+                    LocalInstaller.shared.installCertificate { error = $0 }
+                } label: { Label("Tải hồ sơ chứng chỉ", systemImage: "square.and.arrow.down") }
+                if let error { Text(error).foregroundColor(.red) }
+            } footer: {
+                Text("Chỉ làm một lần:\n1. Bấm nút trên, chọn “Cho phép” trong Safari.\n2. Cài đặt → Đã tải về hồ sơ → Cài đặt.\n3. Cài đặt → Cài đặt chung → Giới thiệu → Cài đặt tin cậy chứng nhận → bật “iOS Toolkit Local CA”.\n\nChứng chỉ được tạo riêng trên máy này. Khoá ký của nó đã bị xoá ngay sau khi tạo. Muốn gỡ: Cài đặt chung → Quản lý VPN & Thiết bị.")
+            }
+        }
+        .navigationTitle("Chứng chỉ cài đặt")
+        .onAppear { trusted = LocalTLS.isTrusted }
+        .onChange(of: phase) { _ in trusted = LocalTLS.isTrusted }
     }
 }

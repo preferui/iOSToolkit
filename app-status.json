@@ -4,6 +4,7 @@
     "download": { "on": false, "message": "" },
     "p12": { "on": false, "message": "" },
     "clone": { "on": false, "message": "" },
-    "sign": { "on": false, "message": "" }
+    "sign": { "on": false, "message": "" },
+    "search": { "on": false, "message": "" }
   }
 }

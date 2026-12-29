@@ -1,12 +1,62 @@
+import Crypto
 import Foundation
 import Network
 import OpenSSL
 import Security
+import SwiftASN1
+import X509
 
-/// Danh tính TLS cho máy chủ cục bộ: dùng chứng chỉ công khai của backloop.dev (local.backloop.dev → 127.0.0.1),
-/// nên iOS tin cậy sẵn và chấp nhận itms-services qua HTTPS.
+/// Danh tính TLS cho máy chủ cục bộ 127.0.0.1, tự tạo ngay trên máy (backloop.dev đã ngừng hoạt động).
+/// Khoá của CA bị bỏ ngay sau khi ký chứng chỉ máy chủ, nên CA mà người dùng tin cậy không ký thêm được gì nữa.
 enum LocalTLS {
-    static let host = "local.backloop.dev"
+    static let host = "127.0.0.1"
+
+    private struct Pack: Codable {
+        var ca: String
+        var cert: String
+        var key: String
+        var expires: Date
+    }
+
+    private static var file: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("iOSToolkit", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("local-tls.json")
+    }
+
+    private static func pack() throws -> Pack {
+        if let d = try? Data(contentsOf: file), let p = try? JSONDecoder().decode(Pack.self, from: d), p.expires > Date().addingTimeInterval(86_400) { return p }
+        let now = Date()
+        let expires = now.addingTimeInterval(820 * 86_400)
+        let caKey = P256.Signing.PrivateKey()
+        let leafKey = P256.Signing.PrivateKey()
+        let suffix = String(UUID().uuidString.prefix(6))
+        let caName = try DistinguishedName { CommonName("iOS Toolkit Local CA \(suffix)") }
+        let leafName = try DistinguishedName { CommonName("127.0.0.1") }
+        let ca = try Certificate(
+            version: .v3, serialNumber: Certificate.SerialNumber(), publicKey: Certificate.PublicKey(caKey.publicKey),
+            notValidBefore: now.addingTimeInterval(-86_400), notValidAfter: expires,
+            issuer: caName, subject: caName, signatureAlgorithm: .ecdsaWithSHA256,
+            extensions: try Certificate.Extensions {
+                Critical(BasicConstraints.isCertificateAuthority(maxPathLength: 0))
+                Critical(KeyUsage(keyCertSign: true))
+            },
+            issuerPrivateKey: Certificate.PrivateKey(caKey))
+        let leaf = try Certificate(
+            version: .v3, serialNumber: Certificate.SerialNumber(), publicKey: Certificate.PublicKey(leafKey.publicKey),
+            notValidBefore: now.addingTimeInterval(-86_400), notValidAfter: expires,
+            issuer: caName, subject: leafName, signatureAlgorithm: .ecdsaWithSHA256,
+            extensions: try Certificate.Extensions {
+                Critical(BasicConstraints.notCertificateAuthority)
+                Critical(KeyUsage(digitalSignature: true))
+                try ExtendedKeyUsage([.serverAuth])
+                SubjectAlternativeNames([.ipAddress(ASN1OctetString(contentBytes: [127, 0, 0, 1])), .dnsName("localhost")])
+            },
+            issuerPrivateKey: Certificate.PrivateKey(caKey))
+        let p = Pack(ca: try ca.serializeAsPEM().pemString, cert: try leaf.serializeAsPEM().pemString, key: leafKey.pemRepresentation, expires: expires)
+        try JSONEncoder().encode(p).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return p
+    }
 
     private static func derBlocks(_ pem: String) -> [[UInt8]] {
         var out: [[UInt8]] = []
@@ -57,29 +107,47 @@ enum LocalTLS {
         return ok ? Data(buf) : nil
     }
 
-    static func identity(completion: @escaping (sec_identity_t?, String?) -> Void) {
-        let cacheDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("iOSToolkit", isDirectory: true)
-        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let cache = cacheDir.appendingPathComponent("pack.json")
-        var req = URLRequest(url: URL(string: "https://backloop.dev/pack.json")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        req.httpMethod = "GET"
-        URLSession.shared.dataTask(with: req) { data, resp, _ in
-            var d = data
-            if d == nil || (resp as? HTTPURLResponse)?.statusCode != 200 { d = try? Data(contentsOf: cache) } else { try? d?.write(to: cache) }
-            guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
-                completion(nil, "Không tải được chứng chỉ máy chủ cục bộ (cần mạng lần đầu)."); return
-            }
-            let cert = j["cert"] as? String ?? "", ca = j["ca"] as? String ?? ""
-            let key = (j["key1"] as? String ?? "") + (j["key2"] as? String ?? "")
-            guard let p12 = makeP12(cert: cert, ca: ca, key: key) else { completion(nil, "Không tạo được danh tính TLS từ chứng chỉ cục bộ."); return }
-            var items: CFArray?
-            let st = SecPKCS12Import(p12 as CFData, [kSecImportExportPassphrase as String: "rs"] as CFDictionary, &items)
-            guard st == errSecSuccess, let arr = items as? [[String: Any]], let first = arr.first, let raw = first[kSecImportItemIdentity as String] else {
-                completion(nil, "Nhập danh tính TLS lỗi (\(st))."); return
-            }
-            // swiftlint:disable:next force_cast
-            let ident = raw as! SecIdentity
-            completion(sec_identity_create(ident), nil)
-        }.resume()
+    static func identity() throws -> sec_identity_t {
+        let p = try pack()
+        guard let p12 = makeP12(cert: p.cert, ca: p.ca, key: p.key) else { throw TLSError("Không tạo được danh tính TLS.") }
+        var items: CFArray?
+        let st = SecPKCS12Import(p12 as CFData, [kSecImportExportPassphrase as String: "rs"] as CFDictionary, &items)
+        guard st == errSecSuccess, let arr = items as? [[String: Any]], let raw = arr.first?[kSecImportItemIdentity as String] else {
+            throw TLSError("Nhập danh tính TLS lỗi (\(st)).")
+        }
+        // swiftlint:disable:next force_cast
+        guard let ident = sec_identity_create(raw as! SecIdentity) else { throw TLSError("Không tạo được danh tính TLS.") }
+        return ident
+    }
+
+    /// iOS đã tin cậy chứng chỉ chưa (đã cài hồ sơ VÀ bật tin cậy hoàn toàn).
+    static var isTrusted: Bool {
+        guard let p = try? pack(), let leaf = derBlocks(p.cert).first,
+              let cert = SecCertificateCreateWithData(nil, Data(leaf) as CFData) else { return false }
+        var trust: SecTrust?
+        guard SecTrustCreateWithCertificates(cert, SecPolicyCreateSSL(true, host as CFString), &trust) == errSecSuccess, let trust else { return false }
+        return SecTrustEvaluateWithError(trust, nil)
+    }
+
+    /// Hồ sơ cấu hình chỉ chứa chứng chỉ CA.
+    static func profile() throws -> Data {
+        let p = try pack()
+        guard let der = derBlocks(p.ca).first else { throw TLSError("Chứng chỉ CA hỏng.") }
+        let id = "com.realmios.ioskit.localca"
+        let cert: [String: Any] = [
+            "PayloadType": "com.apple.security.root", "PayloadVersion": 1, "PayloadIdentifier": id + ".cert",
+            "PayloadUUID": UUID().uuidString, "PayloadDisplayName": "iOS Toolkit Local CA", "PayloadContent": Data(der),
+        ]
+        let root: [String: Any] = [
+            "PayloadType": "Configuration", "PayloadVersion": 1, "PayloadIdentifier": id, "PayloadUUID": UUID().uuidString,
+            "PayloadDisplayName": "iOS Toolkit - Chứng chỉ cài đặt",
+            "PayloadDescription": "Cho phép iOS tin máy chủ 127.0.0.1 của iOS Toolkit khi cài IPA.", "PayloadContent": [cert],
+        ]
+        return try PropertyListSerialization.data(fromPropertyList: root, format: .xml, options: 0)
+    }
+
+    struct TLSError: LocalizedError {
+        let errorDescription: String?
+        init(_ m: String) { errorDescription = m }
     }
 }

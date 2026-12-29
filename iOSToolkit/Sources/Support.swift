@@ -111,6 +111,9 @@ struct SupportView: View {
                 .disabled(status.checking)
                 if !status.updateMessage.isEmpty { Text(status.updateMessage).font(.footnote).foregroundColor(.secondary) }
             }
+            Section("Cài IPA") {
+                NavigationLink { CertificateSetupView() } label: { Label("Chứng chỉ cài đặt", systemImage: "checkmark.shield") }
+            }
             Section {
                 Link(destination: reportURL) { Label("Báo lỗi trên GitHub", systemImage: "exclamationmark.bubble") }
                 ShareLink(item: Diag.url) { Label("Gửi tệp nhật ký", systemImage: "square.and.arrow.up") }

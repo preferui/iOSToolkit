@@ -115,6 +115,7 @@ struct AppStoreToolView: View {
             }
 
             Section {
+                NavigationLink { CertificateSetupView() } label: { Label("Chứng chỉ cài đặt (làm một lần)", systemImage: "checkmark.shield") }
                 if files.isEmpty { Text("Chưa có file nào.").foregroundColor(.secondary) }
                 ForEach(files, id: \.self) { f in
                     let m = meta(f)
@@ -132,7 +133,7 @@ struct AppStoreToolView: View {
                 }
                 .onDelete { idx in idx.forEach { try? FileManager.default.removeItem(at: files[$0]); try? FileManager.default.removeItem(at: files[$0].appendingPathExtension("json")); try? FileManager.default.removeItem(at: files[$0].appendingPathExtension("png")) }; refresh() }
             } header: { Text("File đã tải") } footer: {
-                Text("Bấm “Cài” để cài thẳng lên máy này, giữ nguyên chữ ký của Apple (không cần chứng chỉ). Cần mở mạng lần đầu để iOS lấy trang cài đặt. File nằm trong thư mục “IPAs” (xem ở app Tệp).")
+                Text("Bấm “Cài” để cài thẳng lên máy này, giữ nguyên chữ ký của Apple (không cần chứng chỉ). Lần đầu cần thiết lập “Chứng chỉ cài đặt”. File nằm trong thư mục “IPAs” (xem ở app Tệp).")
             }
         }
         .scrollDismissesKeyboard(.immediately)

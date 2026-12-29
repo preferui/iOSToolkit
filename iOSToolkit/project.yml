@@ -13,6 +13,15 @@ packages:
   OpenSSL:
     url: https://github.com/Lakr233/openssl-spm.git
     from: 4.0.1
+  swift-certificates:
+    url: https://github.com/apple/swift-certificates.git
+    from: 1.18.0
+  swift-asn1:
+    url: https://github.com/apple/swift-asn1.git
+    from: 1.5.1
+  swift-crypto:
+    url: https://github.com/apple/swift-crypto.git
+    from: 4.2.0
 targets:
   iOSToolkit:
     type: application
@@ -26,6 +35,12 @@ targets:
     dependencies:
       - package: ApplePackage
         product: ApplePackage
+      - package: swift-certificates
+        product: X509
+      - package: swift-asn1
+        product: SwiftASN1
+      - package: swift-crypto
+        product: Crypto
       - package: OpenSSL
         product: OpenSSL
       - package: ZIPFoundation
