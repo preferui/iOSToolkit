@@ -92,11 +92,6 @@ jobs:
           cp -R "$APP" ipa/Payload/
           cd ipa && zip -qry ../out/iOSToolkit.ipa Payload
           ls -la ../out
-      - name: Thử nguồn tìm app
-        continue-on-error: true
-        run: |
-          out=$(curl -sS -m 40 -w ' HTTP=%{http_code}' 'https://web.archive.org/cdx/search/cdx?url=apps.apple.com/us/app/flappy&matchType=prefix&output=json&fl=original&collapse=urlkey&limit=5' | tr '\n' ' ')
-          echo "::notice::CDX ${out:0:600}"
       - name: Phát hành
         env:
           GH_TOKEN: ${{ github.token }}
