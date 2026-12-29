@@ -20,6 +20,8 @@ struct Tool: Identifiable {
 }
 
 struct RootView: View {
+    @ObservedObject private var status = RemoteStatus.shared
+    private static let keys = ["download", "p12", "clone", "sign"]
     private let tools: [Tool] = [
         Tool(title: "Tải IPA từ App Store", subtitle: "Tải app theo ID bằng Apple ID của bạn, kể cả app đã bị gỡ nếu tài khoản từng nhận", icon: "arrow.down.app.fill", color: .blue, ready: true),
         Tool(title: "Đổi mật khẩu P12", subtitle: "Chọn gói zip chứng chỉ, nhập mật khẩu cũ và mới, ghi đè thẳng vào gói zip", icon: "key.fill", color: .green, ready: true, kind: 1),
@@ -35,7 +37,8 @@ struct RootView: View {
                     ForEach(tools) { tool in
                         if tool.ready {
                             NavigationLink {
-                                if tool.kind == 1 { P12ToolView() }
+                                if let notice = status.maintenance(Self.keys[tool.kind]) { MaintenanceView(message: notice) }
+                                else if tool.kind == 1 { P12ToolView() }
                                 else if tool.kind == 2 { IPACloneToolView() }
                                 else if tool.kind == 3 { SignToolView() }
                                 else { AppStoreToolView() }
@@ -49,6 +52,14 @@ struct RootView: View {
                 }
             }
             .navigationTitle("iOS Toolkit")
+            .task { await status.refresh() }
+            .safeAreaInset(edge: .bottom) {
+                if let u = status.update {
+                    Link(destination: u.url) { Label("Có bản mới (build \(u.build)) — bấm để tải", systemImage: "arrow.down.circle.fill").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderedProminent).padding()
+                }
+            }
+            .toolbar { ToolbarItem(placement: .navigationBarLeading) { NavigationLink { SupportView() } label: { Image(systemName: "questionmark.circle") } } }
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { NavigationLink { DiagView() } label: { Image(systemName: "doc.text.magnifyingglass") } } }
         }
     }

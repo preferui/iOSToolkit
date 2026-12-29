@@ -2,7 +2,7 @@ name: Build iOS Toolkit IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, feature/ipa-clone-editor]
+    branches: [fix/login-support]
     paths: ['iOSToolkit/**', '.github/workflows/ios-toolkit.yml']
 permissions:
   contents: write
@@ -32,7 +32,9 @@ jobs:
       - name: Tải mã nguồn zsign và vá cho iOS
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/zhlynn/zsign.git "$HOME/zsign-src"
+          git clone https://github.com/zhlynn/zsign.git "$HOME/zsign-src"
+          # Ghim mã zsign theo thời điểm bản gốc build được.
+          git -C "$HOME/zsign-src" checkout -q "$(git -C "$HOME/zsign-src" rev-list -1 --before=2026-10-30T23:59:59Z HEAD)"
           Z="$HOME/zsign-src/src"
           perl -pi -e 's/^int main\(int argc, char\* argv\[\]\)/int zsign_main(int argc, char* argv[])/' "$Z/zsign.cpp"
           perl -pi -e 's/pid_t pid = fork\(\);/pid_t pid = -1;/; s/^\s*execlp\(.*$//' "$Z/zsign.cpp"
@@ -64,6 +66,7 @@ jobs:
           cp Package.resolved iOSToolkit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
           xcodebuild -project iOSToolkit.xcodeproj -scheme iOSToolkit -configuration Release \
             -derivedDataPath ../build -destination 'generic/platform=iOS' \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
             build 2>&1 | tee ../build.log
           rc=${PIPESTATUS[0]}
@@ -92,6 +95,6 @@ jobs:
       - name: Phát hành
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "tk-${{ github.run_number }}" out/iOSToolkit.ipa --title "iOS Toolkit build ${{ github.run_number }}" --notes "iOS Toolkit - bo cong cu cho iOS"
+        run: gh release create "stable-${{ github.run_number }}" out/iOSToolkit.ipa --target "$GITHUB_SHA" --latest=false --title "iOS Toolkit 1.1 build ${{ github.run_number }}" --notes "Sua dang nhap, them cap nhat / ho tro / bao tri. Khong co Dong bo thiet bi."
       - uses: actions/upload-artifact@v4
         with: { name: iOSToolkit-ipa, path: out/ }

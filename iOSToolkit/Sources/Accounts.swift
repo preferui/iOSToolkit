@@ -75,6 +75,7 @@ struct AddAccountView: View {
     @State private var codeRequired = false
     @State private var session: ApplePackage.Authenticator?
     @State private var busy = false
+    @State private var retryNote = ""
     @State private var error: String?
 
     var body: some View {
@@ -97,7 +98,7 @@ struct AddAccountView: View {
                 Button {
                     Task { await login() }
                 } label: {
-                    HStack { Text(busy ? "Đang đăng nhập…" : "Đăng nhập"); if busy { Spacer(); ProgressView() } }
+                    HStack { Text(busy ? "Đang đăng nhập…\(retryNote)" : "Đăng nhập"); if busy { Spacer(); ProgressView() } }
                 }
                 .disabled(busy || email.isEmpty || password.isEmpty)
             } footer: {
@@ -114,15 +115,14 @@ struct AddAccountView: View {
     private func login() async {
         busy = true; error = nil
         defer { busy = false }
+        defer { retryNote = "" }
+        var current = session
+        defer { session = current }
         do {
-            let s: ApplePackage.Authenticator
-            if let session { s = session } else {
-                Diag.log("đăng nhập: tạo phiên SAP…")
-                s = try await ApplePackage.Authenticator(); session = s
-                Diag.log("đăng nhập: phiên SAP sẵn sàng")
-            }
-            Diag.log("đăng nhập: gửi yêu cầu xác thực…")
-            let acc = try await s.authenticate(email: email.trimmingCharacters(in: .whitespaces), password: password, code: code.trimmingCharacters(in: .whitespaces))
+            let acc = try await LoginService.authenticate(
+                email: email.trimmingCharacters(in: .whitespaces), password: password,
+                code: code.trimmingCharacters(in: .whitespaces), session: &current,
+                onRetry: { retryNote = " (thử lần \($0)/\(LoginService.maxAttempts))" })
             Diag.log("đăng nhập: thành công")
             AccountStore.shared.save(acc)
             dismiss()

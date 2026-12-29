@@ -28,7 +28,7 @@ final class DownloadJob: ObservableObject {
                 pkg = try await StoreClient.package(account: &acc, appID: appID, version: version)
             } catch StoreError.rejected(let code, _) where code == "2034" || code == "2042" {
                 status = "Phiên đăng nhập hết hạn, đang đăng nhập lại…"
-                acc = try await ApplePackage.Authenticator.authenticate(email: acc.email, password: acc.password, code: "", cookies: acc.cookie)
+                acc = try await LoginService.refresh(acc)
                 pkg = try await StoreClient.package(account: &acc, appID: appID, version: version)
             }
             store.save(acc)
@@ -182,7 +182,7 @@ struct AppStoreToolView: View {
             Diag.log("nhận app: id=\(id)")
             do { try await Purchase.purchase(account: &acc, app: sw) }
             catch let e where "\(e)".contains("2034") || "\(e)".contains("2042") {
-                acc = try await ApplePackage.Authenticator.authenticate(email: acc.email, password: acc.password, code: "", cookies: acc.cookie)
+                acc = try await LoginService.refresh(acc)
                 try await Purchase.purchase(account: &acc, app: sw)
             }
             store.save(acc)

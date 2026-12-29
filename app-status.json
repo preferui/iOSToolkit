@@ -1,0 +1,9 @@
+{
+  "all": { "on": false, "message": "" },
+  "tools": {
+    "download": { "on": false, "message": "" },
+    "p12": { "on": false, "message": "" },
+    "clone": { "on": false, "message": "" },
+    "sign": { "on": false, "message": "" }
+  }
+}
