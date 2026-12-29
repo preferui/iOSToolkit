@@ -27,7 +27,7 @@ struct RootView: View {
         Tool(title: "Đổi mật khẩu P12", subtitle: "Chọn gói zip chứng chỉ, nhập mật khẩu cũ và mới, ghi đè thẳng vào gói zip", icon: "key.fill", color: .green, ready: true, kind: 1),
         Tool(title: "Nhân bản / Edit IPA", subtitle: "Đổi Bundle ID, tên, icon — tạo nhiều bản cài song song từ 1 IPA", icon: "rectangle.on.rectangle", color: .teal, ready: true, kind: 2),
         Tool(title: "Ký IPA", subtitle: "Ký IPA bằng chứng chỉ .p12 + .mobileprovision của bạn (dùng zsign)", icon: "signature", color: .purple, ready: true, kind: 3),
-        Tool(title: "Tìm app", subtitle: "Tìm trên App Store và trong lịch sử đã tải, kể cả app đã gỡ", icon: "magnifyingglass", color: .indigo, ready: true, kind: 4),
+        Tool(title: "App đã gỡ", subtitle: "App bạn từng tải nhưng nay không còn trên App Store", icon: "trash.slash.fill", color: .indigo, ready: true, kind: 4),
         Tool(title: "Công cụ khác", subtitle: "Sắp có", icon: "wrench.and.screwdriver.fill", color: .orange, ready: false),
     ]
 

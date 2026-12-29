@@ -246,6 +246,10 @@ import SwiftUI
 struct CertificateSetupView: View {
     @State private var trusted = false
     @State private var error: String?
+    @State private var asking = false
+    @State private var removing = false
+    @State private var note: String?
+    @AppStorage("ioskit.cert.downloaded") private var downloaded = false
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -254,16 +258,54 @@ struct CertificateSetupView: View {
                 Label(trusted ? "Đã tin cậy, cài được IPA" : "Chưa tin cậy", systemImage: trusted ? "checkmark.seal.fill" : "xmark.seal")
                     .foregroundColor(trusted ? .green : .orange)
                 Button {
-                    error = nil
+                    error = nil; note = nil; removing = false; downloaded = true
                     LocalInstaller.shared.installCertificate { error = $0 }
                 } label: { Label("Tải hồ sơ chứng chỉ", systemImage: "square.and.arrow.down") }
                 if let error { Text(error).foregroundColor(.red) }
             } footer: {
                 Text("Chỉ làm một lần:\n1. Bấm nút trên, chọn “Cho phép” trong Safari.\n2. Cài đặt → Đã tải về hồ sơ → Cài đặt.\n3. Cài đặt → Cài đặt chung → Giới thiệu → Cài đặt tin cậy chứng nhận → bật “iOS Toolkit Local CA”.\n\nChứng chỉ được tạo riêng trên máy này. Khoá ký của nó đã bị xoá ngay sau khi tạo. Muốn gỡ: Cài đặt chung → Quản lý VPN & Thiết bị.")
             }
+
+            if trusted || downloaded || removing {
+                Section {
+                    Button(role: .destructive) { asking = true } label: { Label("Xoá chứng chỉ", systemImage: "trash") }
+                    if let note { Text(note).font(.footnote) }
+                } footer: {
+                    Text("Xoá hồ sơ thì mục bật tin cậy trong Cài đặt chung → Giới thiệu cũng tự mất theo.")
+                }
+            } else if let note {
+                Section { Text(note).font(.footnote) }
+            }
         }
         .navigationTitle("Chứng chỉ cài đặt")
+        .confirmationDialog("Xoá chứng chỉ cài đặt?", isPresented: $asking, titleVisibility: .visible) {
+            Button("Mở Cài đặt để xoá", role: .destructive) { openSettings() }
+            Button("Huỷ", role: .cancel) {}
+        } message: {
+            Text("iOS không cho app tự xoá hồ sơ. Trong Cài đặt, chọn “iOS Toolkit - Chứng chỉ cài đặt” → Xoá hồ sơ → nhập mật mã, rồi quay lại đây.")
+        }
         .onAppear { trusted = LocalTLS.isTrusted }
-        .onChange(of: phase) { _ in trusted = LocalTLS.isTrusted }
+        .onChange(of: phase) { value in if value == .active { check() } }
+    }
+
+    private func openSettings() {
+        removing = true
+        note = "Đang chờ bạn xoá hồ sơ. Đường dẫn: Cài đặt → Cài đặt chung → VPN & Quản lý thiết bị → iOS Toolkit - Chứng chỉ cài đặt → Xoá hồ sơ."
+        guard let url = URL(string: "App-prefs:General&path=ManagedConfigurationList") else { return }
+        UIApplication.shared.open(url, options: [:]) { ok in
+            if !ok { note = "Không mở được Cài đặt tự động. Hãy tự mở: Cài đặt → Cài đặt chung → VPN & Quản lý thiết bị → iOS Toolkit - Chứng chỉ cài đặt → Xoá hồ sơ." }
+        }
+    }
+
+    private func check() {
+        trusted = LocalTLS.isTrusted
+        guard removing else { return }
+        if trusted {
+            note = "Hồ sơ vẫn còn. Vào Cài đặt chung → VPN & Quản lý thiết bị để xoá."
+        } else {
+            LocalTLS.reset()
+            removing = false; downloaded = false
+            note = "iOS không còn tin chứng chỉ này, khoá trên máy cũng đã xoá. Nếu vẫn thấy hồ sơ trong VPN & Quản lý thiết bị thì xoá nốt."
+        }
     }
 }

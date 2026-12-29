@@ -236,6 +236,7 @@ struct IPACloneToolView: View {
             }
         }
         .navigationTitle("Nhân bản / Edit IPA")
+        .toolGuide(.clone)
         .scrollDismissesKeyboard(.immediately)
         .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Xong") { focus = false } } }
         .overlay(alignment: .top) { banner }

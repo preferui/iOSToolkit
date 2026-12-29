@@ -142,6 +142,7 @@ struct AppStoreToolView: View {
         .animation(.easeInOut(duration: 0.2), value: job.status)
         .animation(.easeInOut(duration: 0.2), value: job.error)
         .navigationTitle("Tải IPA")
+        .toolGuide(.download)
         .onAppear { if email.isEmpty || store.account(email) == nil { email = store.accounts.first?.email ?? "" }; refresh() }
         .sheet(isPresented: $showVersions) {
             NavigationStack {

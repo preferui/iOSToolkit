@@ -286,6 +286,7 @@ struct P12ToolView: View {
             }
         }
         .navigationTitle("Đổi mật khẩu P12")
+        .toolGuide(.p12)
         .scrollDismissesKeyboard(.immediately)
         .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Xong") { focus = false } } }
         .overlay(alignment: .top) { banner }

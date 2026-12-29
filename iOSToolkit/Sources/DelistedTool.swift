@@ -2,216 +2,203 @@ import ApplePackage
 import SwiftUI
 import UIKit
 
-/// Tìm app trên App Store, và xem lịch sử đã tải của Apple ID (nơi còn giữ app đã gỡ).
-struct FoundApp: Identifiable {
+/// App Apple ID từng tải nhưng nay không còn trên App Store.
+struct RemovedApp: Identifiable, Codable {
     let id: Int64
-    var name: String
-    var developer = ""
-    var note = ""
-    var listedIn: [String] = []
-    var checked = true
+    let name: String
+    let date: String
 }
 
-enum DelistedSearch {
-    static let stores = ["vn", "us"]
+struct RemovedScan: Codable {
+    var when: Date
+    var total: Int
+    var removed: [RemovedApp]
+    var unchecked: Int
+    var failedYears: Int
+}
 
-    static func appID(_ text: String) -> Int64? {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let n = Int64(t) { return n }
-        guard let r = t.range(of: #"id\d+"#, options: .regularExpression) else { return nil }
-        return Int64(t[r].dropFirst(2))
+/// Sống ngoài màn hình để đang quét mà thoát ra vẫn chạy tiếp.
+@MainActor
+final class RemovedScanner: ObservableObject {
+    static let shared = RemovedScanner()
+
+    @Published private(set) var running: String?   // email đang quét
+    @Published private(set) var title = ""
+    @Published private(set) var detail = ""
+    @Published private(set) var fraction: Double = 0
+    @Published private(set) var remaining: String?
+    @Published var error: String?
+    @Published private(set) var scans: [String: RemovedScan] = [:]
+
+    private var stepStart = Date()
+
+    private func file(_ email: String) -> URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("iOSToolkit", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = email.map { $0.isLetter || $0.isNumber ? $0 : "_" }
+        return dir.appendingPathComponent("removed-\(String(safe)).json")
     }
 
-    private static func data(_ url: URL, timeout: TimeInterval) async throws -> Data {
-        let (d, r) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: timeout))
-        guard (r as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return d
+    func load(_ email: String) {
+        guard scans[email] == nil, let d = try? Data(contentsOf: file(email)), let s = try? JSONDecoder().decode(RemovedScan.self, from: d) else { return }
+        scans[email] = s
     }
 
-    /// nil = không hỏi được Apple.
-    private static func lookup(_ ids: [Int64], country: String) async -> [Int64: (String, String)]? {
-        let list = ids.map(String.init).joined(separator: ",")
-        guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(list)&country=\(country)&entity=software&limit=200"),
-              let d = try? await data(url, timeout: 20),
-              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-              let results = j["results"] as? [[String: Any]] else { return nil }
-        var out: [Int64: (String, String)] = [:]
-        for r in results {
-            if let id = (r["trackId"] as? NSNumber)?.int64Value { out[id] = (r["trackName"] as? String ?? "", r["artistName"] as? String ?? "") }
-        }
-        return out
+    private func step(_ title: String) {
+        self.title = title; detail = ""; fraction = 0; remaining = nil; stepStart = Date()
     }
 
-    /// extra: nước của Apple ID, để app chỉ bán ở đó không bị coi là đã gỡ.
-    static func check(_ apps: [FoundApp], extra: String? = nil) async -> [FoundApp] {
-        var result = apps
-        for i in result.indices { result[i].checked = true; result[i].listedIn = [] }
-        var countries = stores
-        if let e = extra?.lowercased(), !countries.contains(e) { countries.append(e) }
-        for start in stride(from: 0, to: apps.count, by: 100) {
-            let range = start..<min(start + 100, apps.count)
-            for country in countries {
-                let found = await lookup(range.map { apps[$0].id }, country: country)
-                for i in range {
-                    guard let found else { result[i].checked = false; continue }
-                    if let (name, developer) = found[apps[i].id] {
-                        result[i].name = name; result[i].developer = developer; result[i].listedIn.append(country.uppercased())
-                    }
-                }
+    private func advance(_ done: Int, of total: Int, detail: String) {
+        self.detail = detail
+        fraction = total > 0 ? min(1, Double(done) / Double(total)) : 0
+        let elapsed = Date().timeIntervalSince(stepStart)
+        guard done > 0, done < total, elapsed > 2 else { remaining = done >= total ? nil : remaining; return }
+        let s = Int((elapsed / Double(done) * Double(total - done)).rounded(.up))
+        remaining = s >= 60 ? "Còn khoảng \(s / 60) phút \(s % 60) giây" : "Còn khoảng \(s) giây"
+    }
+
+    func scan(_ account: Account) async {
+        guard running == nil else { return }
+        let email = account.email
+        running = email; error = nil
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { running = nil; UIApplication.shared.isIdleTimerDisabled = false }
+        do {
+            step("Bước 1/2: đọc lịch sử tải")
+            detail = "Đang kết nối với Apple…"
+            let (apps, failed) = try await PurchaseHistory.fetch(account) { done, total, year, count in
+                self.advance(done, of: total, detail: "Năm \(year) (\(done)/\(total) năm) · thấy \(count) lượt tải app")
             }
+            step("Bước 2/2: kiểm tra trên App Store")
+            detail = "0/\(apps.count) app"
+            var countries = ["vn", "us"]
+            if let c = Configuration.countryCode(for: account.store)?.lowercased(), !countries.contains(c) { countries.append(c) }
+            var removed: [RemovedApp] = []
+            var unchecked = 0
+            var done = 0
+            let batches = stride(from: 0, to: apps.count, by: 100).map { Array(apps[$0 ..< min($0 + 100, apps.count)]) }
+            var checked = 0
+            for batch in batches {
+                var listed = Set<Int64>()
+                var failedLookup = false
+                for country in countries {
+                    if let found = await Self.lookup(batch.map { $0.id }, country: country) { listed.formUnion(found) }
+                    else { failedLookup = true }
+                    done += 1
+                    advance(done, of: batches.count * countries.count, detail: "\(checked)/\(apps.count) app · \(removed.count) app đã gỡ")
+                }
+                for a in batch where !listed.contains(a.id) {
+                    if failedLookup { unchecked += 1 }
+                    else { removed.append(RemovedApp(id: a.id, name: a.name, date: a.date)) }
+                }
+                checked += batch.count
+                detail = "\(checked)/\(apps.count) app · \(removed.count) app đã gỡ"
+            }
+            let result = RemovedScan(when: Date(), total: apps.count, removed: removed, unchecked: unchecked, failedYears: failed)
+            scans[email] = result
+            try? JSONEncoder().encode(result).write(to: file(email), options: [.atomic, .completeFileProtection])
+            Diag.log("app đã gỡ: \(removed.count)/\(apps.count), chưa kiểm tra \(unchecked)")
+        } catch {
+            Diag.log("lịch sử mua: \(error)")
+            self.error = error.localizedDescription
         }
-        return result
     }
 
-    /// Tìm theo ID/link, hoặc theo tên trên App Store VN và US.
-    static func search(_ query: String) async throws -> [FoundApp] {
-        if let id = appID(query) { return await check([FoundApp(id: id, name: "App \(id)")]) }
-        var found: [FoundApp] = []
-        var failure: Error?
-        for country in stores {
-            var c = URLComponents(string: "https://itunes.apple.com/search")!
-            c.queryItems = [.init(name: "term", value: query), .init(name: "country", value: country), .init(name: "entity", value: "software"), .init(name: "limit", value: "30")]
-            do {
-                let j = try JSONSerialization.jsonObject(with: try await data(c.url!, timeout: 20)) as? [String: Any]
-                for r in j?["results"] as? [[String: Any]] ?? [] {
-                    guard let id = (r["trackId"] as? NSNumber)?.int64Value else { continue }
-                    if let i = found.firstIndex(where: { $0.id == id }) { found[i].listedIn.append(country.uppercased()) }
-                    else { found.append(FoundApp(id: id, name: r["trackName"] as? String ?? "", developer: r["artistName"] as? String ?? "", listedIn: [country.uppercased()])) }
-                }
-            } catch { failure = error }
+    /// ID còn bán ở nước này; nil = không hỏi được Apple (đã thử 2 lần).
+    private static func lookup(_ ids: [Int64], country: String) async -> Set<Int64>? {
+        let list = ids.map(String.init).joined(separator: ",")
+        guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(list)&country=\(country)&entity=software&limit=200") else { return nil }
+        for attempt in 1...2 {
+            if let (d, r) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 20)),
+               (r as? HTTPURLResponse)?.statusCode == 200,
+               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let results = j["results"] as? [[String: Any]] {
+                return Set(results.compactMap { ($0["trackId"] as? NSNumber)?.int64Value })
+            }
+            if attempt == 1 { try? await Task.sleep(nanoseconds: 3_000_000_000) }
         }
-        if found.isEmpty, let failure { throw failure }
-        return found
+        return nil
     }
 }
 
 struct DelistedToolView: View {
     @ObservedObject private var store = AccountStore.shared
-    @State private var tab = 0
-    @State private var query = ""
-    @State private var results: [FoundApp] = []
+    @ObservedObject private var scanner = RemovedScanner.shared
     @State private var email = ""
-    @State private var owned: [FoundApp] = []
     @State private var filter = ""
-    @State private var onlyRemoved = true
-    @State private var busy = false
-    @State private var message: String?
     @State private var copied: Int64?
 
-    private var shown: [FoundApp] {
-        if tab == 0 { return results }
-        return owned.filter { (!onlyRemoved || ($0.listedIn.isEmpty && $0.checked)) && (filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) || String($0.id) == filter) }
+    private var scan: RemovedScan? { scanner.scans[email] }
+
+    private var shown: [RemovedApp] {
+        let all = scan?.removed ?? []
+        return filter.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(filter) || String($0.id) == filter }
     }
 
     var body: some View {
         List {
-            Picker("", selection: $tab) {
-                Text("App Store").tag(0)
-                Text("Đã tải").tag(1)
-            }
-            .pickerStyle(.segmented)
-            .disabled(busy)
-
-            if tab == 0 { searchSection } else { historySection }
-
             Section {
-                if busy { HStack { ProgressView(); Text(message ?? "Đang tìm…").font(.footnote) } }
-                else if let message { Text(message).font(.footnote).foregroundColor(.secondary) }
-                ForEach(shown) { row($0) }
+                if store.accounts.isEmpty {
+                    NavigationLink { AddAccountView() } label: { Label("Thêm Apple ID", systemImage: "person.crop.circle.badge.plus") }
+                } else {
+                    Picker("Tài khoản", selection: $email) { ForEach(store.accounts, id: \.email) { Text($0.email).tag($0.email) } }
+                    Button(scan == nil ? "Quét" : "Quét lại") {
+                        if let account = store.account(email) { Task { await scanner.scan(account) } }
+                    }
+                    .disabled(scanner.running != nil)
+                }
+            }
+
+            if let running = scanner.running {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(scanner.title).font(.subheadline.bold())
+                            Spacer()
+                            Text("\(Int(scanner.fraction * 100))%").font(.subheadline.monospacedDigit())
+                        }
+                        ProgressView(value: scanner.fraction)
+                        Text(scanner.detail).font(.footnote.monospacedDigit())
+                        Text(scanner.remaining ?? "Đang tính thời gian…").font(.footnote).foregroundColor(.secondary)
+                        if running != email { Text(running).font(.caption).foregroundColor(.secondary) }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            if let error = scanner.error { Section { Text(error).font(.footnote).foregroundColor(.red) } }
+
+            if let scan {
+                Section {
+                    TextField("Lọc theo tên hoặc ID", text: $filter).autocorrectionDisabled()
+                    ForEach(shown) { row($0) }
+                } header: {
+                    Text("\(scan.removed.count) app đã gỡ trong \(scan.total) app đã tải")
+                } footer: {
+                    Text(summary(scan))
+                }
             }
         }
-        .navigationTitle("Tìm app")
-        .onAppear { if store.account(email) == nil { email = store.accounts.first?.email ?? "" } }
-        .onChange(of: tab) { _ in message = nil; if tab == 1 && owned.isEmpty { loadCache() } }
-        .onChange(of: email) { _ in owned = []; if tab == 1 { loadCache() } }
+        .navigationTitle("App đã gỡ")
+        .onAppear { if store.account(email) == nil { email = store.accounts.first?.email ?? "" }; scanner.load(email) }
+        .onChange(of: email) { value in scanner.error = nil; scanner.load(value) }
+        .toolGuide(.removed)
     }
 
-    private var searchSection: some View {
-        Section {
-            TextField("Tên app, ID hoặc link", text: $query).autocorrectionDisabled()
-                .submitLabel(.search).onSubmit { Task { await search() } }
-            Button("Tìm") { Task { await search() } }
-                .disabled(busy || query.trimmingCharacters(in: .whitespaces).isEmpty)
-        } footer: {
-            Text("Tìm trên App Store VN và US. App đã gỡ không hiện ở đây, hãy xem tab “Đã tải”.")
-        }
+    private func summary(_ s: RemovedScan) -> String {
+        var t = "Quét lúc \(s.when.formatted(date: .numeric, time: .shortened))."
+        if s.total == 0 { t += " Apple không trả về app nào, hãy gửi Nhật ký để kiểm tra." }
+        if s.unchecked > 0 { t += " \(s.unchecked) app chưa kiểm tra được do lỗi mạng." }
+        if s.failedYears > 0 { t += " \(s.failedYears) năm không đọc được." }
+        return t
     }
 
-    private var historySection: some View {
-        Section {
-            if store.accounts.isEmpty {
-                NavigationLink { AddAccountView() } label: { Label("Thêm Apple ID", systemImage: "person.crop.circle.badge.plus") }
-            } else {
-                Picker("Tài khoản", selection: $email) { ForEach(store.accounts, id: \.email) { Text($0.email).tag($0.email) } }
-                    .disabled(busy)
-                Button("Đồng bộ lịch sử đã tải") { Task { await sync() } }.disabled(busy)
-                TextField("Lọc theo tên hoặc ID", text: $filter).autocorrectionDisabled()
-                Toggle("Chỉ hiện app đã gỡ", isOn: $onlyRemoved)
-            }
-        } footer: {
-            Text("Gồm mọi app Apple ID này từng nhận, kể cả app đã bị gỡ. Lần đồng bộ đầu có thể mất vài phút.")
-        }
-    }
-
-    private func row(_ a: FoundApp) -> some View {
+    private func row(_ a: RemovedApp) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(a.name).font(.system(size: 16, weight: .semibold))
-            Text("ID \(String(a.id))" + [a.developer, a.note].filter { !$0.isEmpty }.map { " · \($0)" }.joined()).font(.caption).foregroundColor(.secondary)
-            Text(!a.listedIn.isEmpty ? "Còn bán: \(a.listedIn.joined(separator: ", "))" : a.checked ? "Không còn trên App Store" : "Chưa kiểm tra được")
-                .font(.caption).foregroundColor(a.listedIn.isEmpty ? .orange : .green)
+            Text("ID \(String(a.id))" + (a.date.isEmpty ? "" : " · tải ngày \(PurchaseHistory.display(a.date))")).font(.caption).foregroundColor(.secondary)
             Button(copied == a.id ? "Đã chép" : "Chép ID") { UIPasteboard.general.string = String(a.id); copied = a.id }
                 .buttonStyle(.bordered).controlSize(.small)
-        }
-    }
-
-    private func search() async {
-        guard !busy else { return }
-        busy = true; message = "Đang tìm…"; results = []
-        defer { busy = false }
-        do {
-            results = try await DelistedSearch.search(query)
-            message = results.isEmpty ? "Không tìm thấy trên App Store VN, US." : nil
-        } catch {
-            message = "Không tìm được: \(error.localizedDescription)"
-        }
-    }
-
-    private func found(_ apps: [OwnedApp]) -> [FoundApp] {
-        apps.map { FoundApp(id: $0.id, name: $0.name, note: $0.date, checked: false) }
-    }
-
-    private func loadCache() {
-        let cached = found(PurchaseHistory.cached(email))
-        guard !cached.isEmpty, !busy else { return }
-        Task {
-            busy = true; message = "Đang kiểm tra app nào đã gỡ…"
-            owned = await DelistedSearch.check(cached, extra: country())
-            busy = false; message = summary()
-        }
-    }
-
-    private func country() -> String? {
-        store.account(email).flatMap { Configuration.countryCode(for: $0.store) }
-    }
-
-    private func summary() -> String {
-        if owned.isEmpty { return "Apple không trả về app nào. Hãy gửi Nhật ký để kiểm tra." }
-        return "\(owned.count) app đã tải, \(owned.filter { $0.listedIn.isEmpty && $0.checked }.count) app không còn trên App Store."
-    }
-
-    private func sync() async {
-        guard !busy, let account = store.account(email) else { return }
-        busy = true; message = "Đang kết nối…"
-        UIApplication.shared.isIdleTimerDisabled = true
-        defer { busy = false; UIApplication.shared.isIdleTimerDisabled = false }
-        do {
-            let (apps, failed) = try await PurchaseHistory.fetch(account) { year, count in message = "Đang đọc năm \(year)… (\(count) lượt)" }
-            message = "Đang kiểm tra app nào đã gỡ…"
-            owned = await DelistedSearch.check(found(apps), extra: country())
-            message = summary() + (failed > 0 ? " Có \(failed) năm không đọc được." : "")
-        } catch {
-            Diag.log("lịch sử mua: \(error)")
-            message = error.localizedDescription
         }
     }
 }

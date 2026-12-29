@@ -359,6 +359,7 @@ struct SignToolView: View {
             }
         }
         .navigationTitle("Ký IPA")
+        .toolGuide(.sign)
         .overlay(alignment: .top) { banner }
         .animation(.easeInOut(duration: 0.2), value: message)
         .sheet(isPresented: $showAddCert) {

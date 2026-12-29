@@ -60,6 +60,12 @@ enum LocalTLS {
         return p
     }
 
+    /// Xoá khoá và chứng chỉ đã tạo trên máy; hồ sơ cũ (nếu còn) không dùng được nữa.
+    static func reset() {
+        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent().appendingPathComponent("local-tls.json"))
+    }
+
     private static func derBlocks(_ pem: String) -> [[UInt8]] {
         var out: [[UInt8]] = []
         for part in pem.components(separatedBy: "-----BEGIN ").dropFirst() {
