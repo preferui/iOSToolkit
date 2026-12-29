@@ -40,11 +40,26 @@ let ua217 = Configuration.userAgent
 let ua221 = ua217.replacingOccurrences(of: "Configurator/2.17", with: "Configurator/2.21")
 let legacy = URL(string: "https://buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/authenticate/")!
 let fast = URL(string: "https://auth.itunes.apple.com/auth/v1/native/fast/")!
-for i in 1...3 {
-    do { _ = try await ApplePackage.Authenticator.authenticate(email: email, password: "Wrong-Pass-123"); print("RESULT library#\(i) ok") }
-    catch { print("RESULT library#\(i) \(error.localizedDescription)") }
-    await native("urlsession-legacy-a1-ua221#\(i)", base: legacy, attempt: "1", ua: ua221)
-    await native("urlsession-legacy-a4-ua217#\(i)", base: legacy, attempt: "4", ua: ua217)
-    await native("urlsession-fast-a1-ua221#\(i)", base: fast, attempt: "1", ua: ua221)
-    try await Task.sleep(nanoseconds: 5_000_000_000)
+// Đo tỉ lệ: mỗi dòng gộp nhiều lượt để không bị giới hạn số annotation.
+func classify(_ e: Error) -> String {
+    if case ApplePackage.AuthenticationError.verificationCodeRequired = e { return "OK" }
+    let m = e.localizedDescription
+    if m.contains("redirect location") { return "NOLOC" }
+    if let r = m.range(of: "HTTP ") { return String(m[r.upperBound...].prefix(3)) }
+    return String(m.prefix(60))
 }
+var fresh: [String] = []
+for _ in 1...24 {
+    do { _ = try await ApplePackage.Authenticator.authenticate(email: email, password: "Wrong-Pass-123"); fresh.append("OK?") }
+    catch { fresh.append(classify(error)) }
+    try await Task.sleep(nanoseconds: 4_000_000_000)
+}
+print("RESULT fresh-session: \(fresh.joined(separator: ","))")
+var reuse: [String] = []
+let shared = try await ApplePackage.Authenticator()
+for _ in 1...16 {
+    do { _ = try await shared.authenticate(email: email, password: "Wrong-Pass-123"); reuse.append("OK?") }
+    catch { reuse.append(classify(error)) }
+    try await Task.sleep(nanoseconds: 4_000_000_000)
+}
+print("RESULT same-session: \(reuse.joined(separator: ","))")
